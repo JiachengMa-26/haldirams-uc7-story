@@ -1,0 +1,13 @@
+# Demo with ONE phone: every role goes to you, so you see alerts, escalations and digests yourself.
+# Copy this file to config/contacts.yaml and put your number in (digits only, country code first).
+
+people:
+  jc: { name: "JC", phone: "1XXXXXXXXXX" }
+
+roles:
+  S1: jc
+  S2: jc
+  S3: jc
+  S4: jc
+  shift_in_charge: jc
+  plant_manager: jc

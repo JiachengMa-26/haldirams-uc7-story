@@ -1,0 +1,8 @@
+.env
+config/contacts.yaml
+*.db
+__pycache__/
+.venv/
+*.log
+.pytest_cache/
+runs/

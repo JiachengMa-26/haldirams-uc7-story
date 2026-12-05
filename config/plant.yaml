@@ -1,0 +1,72 @@
+# Haldiram's Nagpur pilot: plant, shift, zone and rule settings.
+# Phone numbers are NOT here. They live in config/contacts.yaml (git ignored).
+
+timezone: Asia/Kolkata
+
+# Only these three shifts are tracked. 05:00 to 07:00 is intentionally not covered.
+shifts:
+  - id: 1
+    label: "Shift 1, 7 AM to 3 PM"
+    start: "07:00"
+    end: "15:00"
+  - id: 2
+    label: "Shift 2, 3 PM to 11 PM"
+    start: "15:00"
+    end: "23:00"
+  - id: 3
+    label: "Shift 3, 11 PM to 5 AM"
+    start: "23:00"
+    end: "05:00"
+
+# Scheduled breaks per shift (HH:MM, length in minutes). Suppressed and excluded from KPIs.
+breaks:
+  1: [{ start: "11:00", minutes: 30 }]
+  2: [{ start: "19:00", minutes: 30 }]
+  3: [{ start: "02:00", minutes: 30 }]
+
+zones:
+  - id: Z1
+    name: "Zone 1, Sorting"
+    apron: blue
+    planned_headcount: 10
+    supervisors: [S1]
+  - id: Z2
+    name: "Zone 2, Packing"
+    apron: green
+    planned_headcount: 25
+    supervisors: [S2]
+  - id: Z3
+    name: "Zone 3, Frying"
+    apron: yellow
+    planned_headcount: 50
+    supervisors: [S3, S4]   # both receive every alert; whoever acks first stops escalation
+
+# Supervisor profiles: what each person receives.
+# frequency is only the starting value. Each supervisor changes it themselves on WhatsApp
+# (freq instant | hourly | daily | weekly). It applies to R1 and R2; R3 and R4 always arrive at once.
+profiles:
+  S1: { red: true, hourly_digest: true,  frequency: instant }   # micro, wants detail
+  S2: { red: true, hourly_digest: false, frequency: instant }   # minimal noise
+  S3: { red: true, hourly_digest: true,  frequency: instant }
+  S4: { red: true, hourly_digest: true,  frequency: instant }
+
+escalation:
+  - { step: 2, role: shift_in_charge, after_minutes: 10 }
+  - { step: 3, role: plant_manager,  after_minutes: 20 }
+
+rules:
+  R1: { name: "Headcount below plan", min_minutes: 15, critical: false }  # short by even 1 worker
+  R2: { name: "Apron from another zone", min_minutes: 5, critical: false }
+  R3: { name: "Zone empty during shift", min_minutes: 3, critical: true }  # 2 to 3 min grace against camera blips
+  R4: { name: "Phone detected on floor", min_minutes: 0, critical: true }
+
+filters:
+  bathroom_grace_minutes: 10     # dips shorter than this never alert and are not counted in A2
+  cooldown_minutes: 30           # same zone + same rule will not alert again inside this window
+  soft_cap_red_per_shift: 8      # per supervisor; above it only critical rules are pushed
+  emergency_hold_minutes: 30     # reply 4, Pause alerts 30 min
+  tuning_approvers: [plant_manager]  # who can approve learning-loop suggestions
+  hourly_digest_auto: false      # false = only send the digest when you call POST /dev/digest (good for demos)
+
+# Demo speed. 1 = real time. 60 = every configured minute lasts one real second.
+time_scale: 1
