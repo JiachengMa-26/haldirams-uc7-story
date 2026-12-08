@@ -18,9 +18,6 @@ Replies on WhatsApp: 1 Working on it, 2 Resolved, 3 False alert, 4 Pause alerts 
 
 AI (optional, NLU_PROVIDER=anthropic): a message the fixed commands cannot read goes to nlu.py, which only
 classifies it. Alert actions are never executed from AI output; the supervisor confirms with the number.
-Knowledge base: "note <text>" saves what the supervisor did; "tips" shows what worked before.
-Learning loop: leaders review supervisors' responses ("review", "right 12", "wrong 12"); learning.py
-suggests a rule change; only the plant manager can approve it ("approve T1").
 
 Alert frequency: each supervisor chooses on WhatsApp how often non critical alerts reach them
 (freq instant | hourly | daily | weekly). Critical rules (R3 zone empty, R4 phone on the floor)
@@ -33,7 +30,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import i18n, learning, nlu
+from . import i18n, nlu
 from .config import Settings
 from .store import Store, parse
 from .whatsapp import WhatsAppClient
@@ -63,8 +60,6 @@ HELP_TEXT = (
     "status: live headcount for your zones\n"
     "freq: see or change how often alerts reach you (freq instant, hourly, daily or weekly)\n"
     "summary: get the alerts waiting for your summary right now\n"
-    "tips: what worked before for your latest alert\n"
-    "note <text>: save what you did, so the next supervisor can see it\n"
     "You can also write in your own words."
 )
 
@@ -73,8 +68,6 @@ ACTIONS = {"ACK": "working_on_it", "RES": "resolve", "FALSE": "false_alert", "HO
 ACTION_NUMBERS = {"ACK": 1, "RES": 2, "FALSE": 3, "HOLD": 4, "TR": 5}
 ACTION_NAMES = {"ACK": "Working on it", "RES": "Resolved", "FALSE": "False alert",
                 "HOLD": "Pause alerts 30 min", "TR": "Translate"}
-LEADER_ROLES = {"shift_in_charge", "plant_manager"}
-TIPS_WORDS = {"tips", "tip", "kb", "what worked", "history"}
 UNKNOWN = object()  # marker: the fixed commands did not understand the message
 
 
@@ -129,10 +122,7 @@ class Engine:
         return self.s.local(now).strftime("%I:%M %p").lstrip("0")
 
     def _param(self, zid: str, rule: str, param: str) -> int:
-        """A rule setting for one zone: an approved learning-loop change, else plant.yaml."""
-        value = self.store.override(zid, rule, param)
-        if value is not None:
-            return value
+        """A rule setting for one zone, from plant.yaml."""
         if param == "escalate_after":
             return int(self.s.escalation[0]["after_minutes"])
         return int(self.s.rules[rule].get(param, 0) or 0)
@@ -310,10 +300,8 @@ class Engine:
             return out
 
     def _esc_after(self, inc, esc: dict) -> int:
-        """Minutes before this escalation step. An approved learning-loop change moves every step sooner."""
-        first = int(self.s.escalation[0]["after_minutes"])
-        moved = self._param(inc["zone"], inc["rule"], "escalate_after")
-        return int(esc["after_minutes"]) - (first - moved)
+        """Minutes before this escalation step."""
+        return int(esc["after_minutes"])
 
     def _escalate(self, inc, esc: dict, now: datetime) -> dict:
         zone = self.s.zones[inc["zone"]]
@@ -540,9 +528,7 @@ class Engine:
         with self.lock:
             if not self.s.roles_for_phone(phone):
                 return None  # strangers get no answer at all, and never reach the AI
-            result = UNKNOWN if t in TIPS_WORDS else self._command(t, text.strip(), phone)
-        if t in TIPS_WORDS:
-            return self.tips(phone)  # may ask the AI, so it runs outside the lock
+            result = self._command(t, text.strip(), phone)
         if result is not UNKNOWN:
             return result
         return self._ai_fallback(text.strip(), phone)
@@ -600,29 +586,6 @@ class Engine:
             self.wa.send_text(phone, HELP_TEXT)
             return {"result": "help"}
 
-        if t in {"tips", "tip", "kb", "what worked", "history"}:
-            return self.tips(phone)
-
-        if words[0] == "note" and len(words) > 1:
-            return self._save_note(phone, raw.split(None, 1)[1], now)
-
-        if t in {"review", "weekly review", "report"}:
-            if not roles & LEADER_ROLES:
-                self.wa.send_text(phone, "Only the shift in charge or the plant manager can review responses.")
-                return {"result": "review_not_allowed"}
-            return self.send_review(phone)
-
-        if words[0] in {"right", "ok", "correct", "wrong", "incorrect"} and len(words) > 1:
-            ids = [int(w.lstrip("#")) for w in words[1:] if w.lstrip("#").isdigit()]
-            if ids:
-                verdict = "wrong" if words[0] in {"wrong", "incorrect"} else "right"
-                return self._record_verdicts(phone, ids, verdict, now)
-
-        if words[0] in {"approve", "reject", "revert"} and len(words) == 2:
-            raw_id = words[1].lstrip("t#")
-            if raw_id.isdigit():
-                return self._decide(phone, words[0], int(raw_id), now)
-
         return UNKNOWN
 
     # ------------------------------------------------------------------ AI fallback
@@ -637,7 +600,6 @@ class Engine:
         res = self.nlu.interpret(text, open_alerts)  # network call, outside the lock
 
         with self.lock:
-            now = self.clock()
             meta = {"ai_intent": res.intent, "ai_confidence": res.confidence}
             if res.error or res.intent == "unknown":
                 self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
@@ -659,7 +621,6 @@ class Engine:
                                              f"Open alerts: {listing}.")
                     return {"result": "ai_asked_which", "action": code, **meta}
                 alert = next(a for a in open_alerts if a["id"] == inc_id)
-                self.store.add_note(inc_id, phone, text, now)  # their own words feed the knowledge base
                 self.wa.send_text(phone, f"I understood: {ACTION_NAMES[code]} for alert #{inc_id} "
                                          f"({self.s.rules[alert['rule']]['name']}, {alert['zone']}). "
                                          f"Reply {num} {inc_id} to confirm.")
@@ -672,8 +633,6 @@ class Engine:
                     self.wa.send_text(phone, "There is no alert to translate yet.")
                     return {"result": "ignored", "reason": "nothing to translate", **meta}
                 return {**self.handle_button(f"TR|{inc_id}", phone), **meta}
-            if res.intent == "tips":
-                return {**self.tips(phone), **meta}
 
             command = {"status": "status", "summary": "summary", "help": "help", "show_frequency": "freq",
                        "set_frequency": f"freq {res.value}"}[res.intent]
@@ -682,142 +641,3 @@ class Engine:
                 self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
                 return {"result": "unknown_command", **meta}
             return {**out, **meta}
-
-    # ------------------------------------------------------------------ knowledge base
-    def _save_note(self, phone: str, text: str, now: datetime) -> dict:
-        inc_id = self.store.latest_incident_for_phone(phone)
-        if inc_id is None:
-            self.wa.send_text(phone, "There is no alert to attach this note to yet.")
-            return {"result": "note_ignored"}
-        self.store.add_note(inc_id, phone, text, now)
-        self.wa.send_text(phone, f"Saved on alert #{inc_id}. The next supervisor who gets this alert can see "
-                                 "it by replying tips.")
-        return {"result": "note_saved", "incident": inc_id}
-
-    def tips(self, phone: str) -> dict:
-        """What worked before for the supervisor's latest alert: past fixes in their own words, plus one
-        AI suggestion built only from those fixes (when AI is on)."""
-        with self.lock:
-            inc_id = self.store.latest_incident_for_phone(phone)
-            inc = self.store.incident(inc_id) if inc_id else None
-            if not inc:
-                self.wa.send_text(phone, "There is no alert yet, so there is nothing to look up.")
-                return {"result": "tips_empty"}
-            zone, rule_name = self.s.zones[inc["zone"]].name, self.s.rules[inc["rule"]]["name"]
-            rows = [r for r in self.store.past_fixes(inc["zone"], inc["rule"]) if r["id"] != inc["id"]][:3]
-        if not rows:
-            self.wa.send_text(phone, f"No past fixes for {rule_name} in {zone} yet. After you fix it, reply "
-                                     "note <what you did> and the next supervisor will see it.")
-            return {"result": "tips_empty", "incident": inc["id"]}
-        fixes = []
-        for r in rows:
-            took = self._mins_between(parse(r["created_at"]), parse(r["closed_at"])) if r["closed_at"] else None
-            day = self.s.local(parse(r["created_at"])).strftime("%b %d").replace(" 0", " ")
-            fixes.append({"what": r["text"], "minutes": None if took is None else round(took), "date": day})
-        lines = [f"What worked before for {rule_name} in {zone}:"]
-        for f in fixes:
-            lines.append(f"\u2022 {f['what']}" + (f", fixed in {f['minutes']} min" if f["minutes"] is not None else "")
-                         + f" ({f['date']})")
-        suggestion = self.nlu.advise(f"{rule_name} in {zone}: {inc['detail']}", fixes)
-        if suggestion:
-            lines.append(f"\nSuggestion: {suggestion}")
-        lines.append("\nYou decide what to do. Reply 1 when you are on it.")
-        reply = "\n".join(lines)
-        self.wa.send_text(phone, reply)
-        return {"result": "tips", "incident": inc["id"], "fixes": len(fixes), "ai": bool(suggestion)}
-
-    # ------------------------------------------------------------------ learning loop
-    def send_review(self, phone: str) -> dict:
-        """The weekly review: closed alerts and what the supervisor did, for a leader to mark right or wrong."""
-        now = self.clock()
-        rows = self.store.unreviewed_responses(now - timedelta(days=learning.WINDOW_DAYS))
-        if not rows:
-            self.wa.send_text(phone, "Nothing to review: every closed alert this week already has a verdict.")
-            return {"result": "review_empty"}
-        said = {"resolved": "Resolved", "false_alert": "False alert"}
-        lines = [f"Weekly review: {len(rows)} supervisor response(s) to check."]
-        for r in rows:
-            at = self.s.local(parse(r["created_at"])).strftime("%b %d, %I:%M %p").replace(" 0", " ")
-            lines.append(f"#{r['id']} {self.s.zones[r['zone']].name}, {self.s.rules[r['rule']]['name']}, "
-                         f"{at}. Supervisor said: {said[r['status']]}")
-        lines.append("\nWas the supervisor right? Reply right <number> or wrong <number>. "
-                     "Several at once: wrong 31 32 33")
-        self.wa.send_text(phone, "\n".join(lines))
-        return {"result": "review_sent", "count": len(rows)}
-
-    def _record_verdicts(self, phone: str, ids: list[int], verdict: str, now: datetime) -> dict:
-        roles = set(self.s.roles_for_phone(phone))
-        if not roles & LEADER_ROLES:
-            self.wa.send_text(phone, "Only the shift in charge or the plant manager can review responses.")
-            return {"result": "verdict_not_allowed"}
-        who = self.s.name_for_role(sorted(roles & LEADER_ROLES)[0])
-        done = []
-        for inc_id in ids:
-            inc = self.store.incident(inc_id)
-            if inc and inc["status"] in {"resolved", "false_alert"}:
-                self.store.add_verdict(inc, verdict, who, now)
-                done.append(inc_id)
-        if not done:
-            self.wa.send_text(phone, "Those numbers are not closed alerts I can review.")
-            return {"result": "verdict_ignored"}
-        self.wa.send_text(phone, f"Saved: {verdict} for " + ", ".join(f"#{i}" for i in done) + ".")
-        proposals = self.learn()
-        return {"result": "verdicts_saved", "verdict": verdict, "incidents": done, "proposals": proposals}
-
-    def learn(self) -> list[dict]:
-        """Turn the week's verdicts into at most one new rule change suggestion for the plant manager."""
-        now = self.clock()
-        verdicts = self.store.verdicts_since(now - timedelta(days=learning.WINDOW_DAYS))
-        found = [c for c in learning.candidates(verdicts, self._param)
-                 if not self.store.open_proposal(c.zone, c.rule, c.kind)]
-        if not found:
-            return []
-        texts = [f"{self.s.zones[c.zone].name}, {self.s.rules[c.rule]['name']}: {learning.change(c)}. "
-                 f"{learning.evidence(c, self.s.zones[c.zone].name, self.s.rules[c.rule]['name'])}" for c in found]
-        pick = self.nlu.choose(texts)
-        source = "ai" if pick is not None else "rules"
-        c = found[pick or 0]
-        zone, rule_name = self.s.zones[c.zone].name, self.s.rules[c.rule]["name"]
-        ev = learning.evidence(c, zone, rule_name)
-        pid = self.store.add_proposal(c.zone, c.rule, c.kind, c.param, c.old_value, c.new_value, ev, source, now)
-        text = (f"Suggestion T{pid} from the weekly review\n{ev}\n"
-                f"Suggested change: {learning.change(c)}.\n\n"
-                f"Nothing changes until you decide. Reply approve T{pid} or reject T{pid}.")
-        sent = set()
-        for role in self.s.filters.get("tuning_approvers", ["plant_manager"]):
-            approver = self.s.phone_for_role(role)
-            if approver and approver not in sent:
-                sent.add(approver)
-                self.wa.send_text(approver, text)
-        return [{"proposal": pid, "zone": c.zone, "rule": c.rule, "kind": c.kind, "source": source}]
-
-    def _decide(self, phone: str, word: str, pid: int, now: datetime) -> dict:
-        approvers = set(self.s.filters.get("tuning_approvers", ["plant_manager"]))
-        if not approvers & set(self.s.roles_for_phone(phone)):
-            self.wa.send_text(phone, "Only the plant manager can approve rule changes.")
-            return {"result": "decision_not_allowed"}
-        p = self.store.proposal(pid)
-        if not p:
-            self.wa.send_text(phone, f"There is no suggestion T{pid}.")
-            return {"result": "decision_ignored"}
-        zone, rule_name = self.s.zones[p["zone"]].name, self.s.rules[p["rule"]]["name"]
-        who = self.s.name_for_role(sorted(approvers & set(self.s.roles_for_phone(phone)))[0])
-        if word == "approve" and p["status"] == "pending":
-            if p["param"]:
-                self.store.set_override(p["zone"], p["rule"], p["param"], p["new_value"], pid)
-            self.store.decide_proposal(pid, "approved", who, now)
-            reply = (f"Approved T{pid}. From now on, {rule_name} in {zone}: "
-                     f"{learning.change(learning.Candidate(p['zone'], p['rule'], p['kind'], p['param'], p['old_value'], p['new_value'], 0, 0))}. "
-                     f"Reply revert T{pid} to undo.")
-        elif word == "reject" and p["status"] == "pending":
-            self.store.decide_proposal(pid, "rejected", who, now)
-            reply = f"Rejected T{pid}. Nothing changes."
-        elif word == "revert" and p["status"] == "approved":
-            if p["param"]:
-                self.store.clear_override(p["zone"], p["rule"], p["param"])
-            self.store.decide_proposal(pid, "reverted", who, now)
-            reply = f"Reverted T{pid}. {rule_name} in {zone} is back to the original setting."
-        else:
-            reply = f"T{pid} is already {p['status']}."
-        self.wa.send_text(phone, reply)
-        return {"result": f"proposal_{word}", "proposal": pid}

@@ -65,7 +65,6 @@ filters:
   cooldown_minutes: 30           # same zone + same rule will not alert again inside this window
   soft_cap_red_per_shift: 8      # per supervisor; above it only critical rules are pushed
   emergency_hold_minutes: 30     # reply 4, Pause alerts 30 min
-  tuning_approvers: [plant_manager]  # who can approve learning-loop suggestions
   hourly_digest_auto: false      # false = only send the digest when you call POST /dev/digest (good for demos)
 
 # Demo speed. 1 = real time. 60 = every configured minute lasts one real second.

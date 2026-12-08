@@ -66,8 +66,6 @@ Design constraints from the project brief:
 | Escalation: supervisor, then shift in charge (10 min), then plant manager (20 min) | Done |
 | Two way replies: Working on it, Resolved, False alert, Pause alerts 30 min, Translate | Done |
 | AI reads replies in the supervisor's own words (confirm with a number), with guardrails | Done (optional) |
-| Knowledge base: `note` saves what fixed it, `tips` shows what worked before | Done (small version) |
-| Learning loop: leaders review responses, the plant manager approves rule changes | Done (small version) |
 | Hourly digest (A1 average headcount, A2 minutes below plan) | Done |
 | `status` command for live headcount ("Could have": two way queries) | Done |
 | Alert frequency chosen by each supervisor on WhatsApp: instant, hourly, daily or weekly | Done |
@@ -130,7 +128,7 @@ Every sensor reading passes through the same pipeline, in this order:
 | 6. Soft cap | 8 Red alerts per supervisor per shift. Past the cap, critical rules (R3, R4) are still sent; R1 and R2 are held for the hourly digest. |
 | 6b. Frequency | Each supervisor's own choice (see below). On hourly, daily or weekly, R1 and R2 wait for that supervisor's summary instead of arriving at once. R3 and R4 always arrive at once. |
 | 7. Routing | Every supervisor of the zone. Zone 3 goes to both S3 and S4; whoever replies first stops the escalation. One phone playing two roles gets one message. |
-| 8. Escalation | No reply in 10 min: shift in charge. 20 min: plant manager. An approved learning-loop change can move this sooner for one zone (never under 5 min). |
+| 8. Escalation | No reply in 10 min: shift in charge. 20 min: plant manager. |
 | 9. Auto clear | If the problem disappears before anyone acknowledges, the incident closes quietly and nobody is escalated. |
 
 Supervisor profiles (from the project brief):
@@ -393,9 +391,6 @@ tests/
    sensor kinds without changes to the filter.
 4. Move from the Twilio Sandbox to Haldiram's verified WhatsApp Business Account.
 5. A small dashboard on top of `/metrics` for the pilot review.
-6. Learning loop: send the weekly review automatically every week and track how each approved change works.
-7. Knowledge base: grow `tips` into an assistant that answers supervisors' questions from every past fix
-   on the floor.
 
 ---
 
@@ -409,9 +404,7 @@ with the UC7 team.*
 | Five replies | `1` Working on it, `2` Resolved, `3` False alert, `4` Pause alerts 30 min, `5` Translate |
 | AI replies | Set `NLU_PROVIDER=anthropic` and your own `ANTHROPIC_API_KEY` in `.env`. Write "ho gaya" or "sent 2 guys"; the bot says what it understood and asks for the number. The AI never closes an alert. |
 | Guardrails | A vague message, a prompt injection attempt, or someone else's alert number: the alert stays open. |
-| Knowledge base | `note <what you did>` saves a fix; `tips` shows what worked before for the same zone and rule, plus one AI suggestion built only from those fixes. |
-| Learning loop | Demo menu `H` loads a sample week, `R` sends the weekly review. The leader replies `wrong 4 5 6`; the plant manager gets suggestion T1 and replies `approve T1` (or `reject T1`, `revert T1`). |
 
-The sample week (`app/demo_history.py`) is made-up demo data, not plant data. AI is off by default; with it off,
+AI is off by default; with it off,
 everything still runs and unknown messages get the help reply. Hindi and Marathi wording (from Mayank's
 `feature/language-ai-tuning` branch) needs a native speaker check before the pilot.

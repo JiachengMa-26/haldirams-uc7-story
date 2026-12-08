@@ -210,24 +210,6 @@ def dev_tap(body: dict):
 
 
 # ---------------------------------------------------------------- reporting
-@app.post("/dev/history")
-def dev_history(request: Request):
-    """Load the sample week of Zone 2 history (past fixes and supervisor responses to review)."""
-    _local_only(request)
-    from .demo_history import seed
-    return seed(store, engine.clock())
-
-
-@app.post("/dev/review")
-def dev_review(request: Request):
-    """Send the weekly review to the plant manager now (the learning loop, demo helper)."""
-    _local_only(request)
-    phone = settings.phone_for_role("plant_manager")
-    if not phone:
-        raise HTTPException(400, "no plant_manager phone in contacts.yaml")
-    return engine.send_review(phone)
-
-
 @app.get("/metrics")
 def metrics():
     return store.metrics(settings.time_scale)
