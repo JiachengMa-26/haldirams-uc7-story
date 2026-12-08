@@ -65,7 +65,6 @@ Design constraints from the project brief:
 | Per supervisor routing and profiles | Done |
 | Escalation: supervisor, then shift in charge (10 min), then plant manager (20 min) | Done |
 | Two way replies: Working on it, Resolved, False alert, Pause alerts 30 min, Translate | Done |
-| AI reads replies in the supervisor's own words (confirm with a number), with guardrails | Done (optional) |
 | Hourly digest (A1 average headcount, A2 minutes below plan) | Done |
 | `status` command for live headcount ("Could have": two way queries) | Done |
 | Alert frequency chosen by each supervisor on WhatsApp: instant, hourly, daily or weekly | Done |
@@ -380,8 +379,6 @@ tests/
 4. `/events` can be locked with `INGEST_API_KEY`.
 5. Alerts carry zone level information only, never worker identity or images.
 6. `/dev/tap` and `/dev/reply` only work while `DRY_RUN=true`.
-7. With AI on, only the message text and the supervisor's open alert numbers, rules and zones go to the
-   model: no phone numbers, names or images. The AI picks from a fixed list; it never closes an alert.
 
 ## Roadmap
 
@@ -402,9 +399,6 @@ with the UC7 team.*
 | Feature | How to try it |
 |---|---|
 | Five replies | `1` Working on it, `2` Resolved, `3` False alert, `4` Pause alerts 30 min, `5` Translate |
-| AI replies | Set `NLU_PROVIDER=anthropic` and your own `ANTHROPIC_API_KEY` in `.env`. Write "ho gaya" or "sent 2 guys"; the bot says what it understood and asks for the number. The AI never closes an alert. |
-| Guardrails | A vague message, a prompt injection attempt, or someone else's alert number: the alert stays open. |
 
-AI is off by default; with it off,
-everything still runs and unknown messages get the help reply. Hindi and Marathi wording (from Mayank's
+Messages the bot does not recognise get the help reply. Hindi and Marathi wording (from Mayank's
 `feature/language-ai-tuning` branch) needs a native speaker check before the pilot.

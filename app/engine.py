@@ -16,8 +16,6 @@ Pipeline for every reading:
 Replies on WhatsApp: 1 Working on it, 2 Resolved, 3 False alert, 4 Pause alerts 30 min,
 5 Translate (the same alert in English, Hindi and Marathi; the alert does not change).
 
-AI (optional, NLU_PROVIDER=anthropic): a message the fixed commands cannot read goes to nlu.py, which only
-classifies it. Alert actions are never executed from AI output; the supervisor confirms with the number.
 
 Alert frequency: each supervisor chooses on WhatsApp how often non critical alerts reach them
 (freq instant | hourly | daily | weekly). Critical rules (R3 zone empty, R4 phone on the floor)
@@ -30,7 +28,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from . import i18n, nlu
+from . import i18n
 from .config import Settings
 from .store import Store, parse
 from .whatsapp import WhatsAppClient
@@ -59,15 +57,11 @@ HELP_TEXT = (
     "5 Translate)\n"
     "status: live headcount for your zones\n"
     "freq: see or change how often alerts reach you (freq instant, hourly, daily or weekly)\n"
-    "summary: get the alerts waiting for your summary right now\n"
-    "You can also write in your own words."
+    "summary: get the alerts waiting for your summary right now"
 )
 
 ACTIONS = {"ACK": "working_on_it", "RES": "resolve", "FALSE": "false_alert", "HOLD": "pause",
            "TR": "translate"}
-ACTION_NUMBERS = {"ACK": 1, "RES": 2, "FALSE": 3, "HOLD": 4, "TR": 5}
-ACTION_NAMES = {"ACK": "Working on it", "RES": "Resolved", "FALSE": "False alert",
-                "HOLD": "Pause alerts 30 min", "TR": "Translate"}
 UNKNOWN = object()  # marker: the fixed commands did not understand the message
 
 
@@ -95,10 +89,8 @@ class ZoneState:
 
 
 class Engine:
-    def __init__(self, settings: Settings, store: Store, wa: WhatsAppClient, clock=utcnow,
-                 interpreter: nlu.Interpreter | None = None):
+    def __init__(self, settings: Settings, store: Store, wa: WhatsAppClient, clock=utcnow):
         self.s = settings
-        self.nlu = interpreter if interpreter is not None else nlu.from_env()
         self.store = store
         self.wa = wa
         self.clock = clock
@@ -520,18 +512,18 @@ class Engine:
         return self.handle_button(f"{code}|{inc_id}", phone)
 
     def handle_text(self, text: str, phone: str) -> dict | None:
-        """Supervisor and leader commands typed on WhatsApp. Anything the fixed commands cannot read goes to
-        the AI fallback (when it is on), outside the engine lock."""
+        """Supervisor and leader commands typed on WhatsApp. Anything else gets the help reply."""
         t = " ".join(text.strip().lower().split())
         if not t or t.startswith("join "):
             return None  # empty, or the Twilio Sandbox join code
         with self.lock:
             if not self.s.roles_for_phone(phone):
-                return None  # strangers get no answer at all, and never reach the AI
+                return None  # strangers get no answer at all
             result = self._command(t, text.strip(), phone)
         if result is not UNKNOWN:
             return result
-        return self._ai_fallback(text.strip(), phone)
+        self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
+        return {"result": "unknown_command", "text": t}
 
     def _command(self, t: str, raw: str, phone: str):
         """Run one fixed command. Returns UNKNOWN (and sends nothing) if the text is not a command."""
@@ -558,8 +550,6 @@ class Engine:
                 return {"result": "frequency_shown", "frequency": self.frequency_for(phone)}
             freq = FREQUENCY_ALIASES.get(choice)
             if not freq:
-                if self.nlu.enabled:
-                    return UNKNOWN  # e.g. "freq har do ghante": let the AI try
                 reply = "Sorry, I did not get that. Reply freq instant, freq hourly, freq daily or freq weekly."
                 self.wa.send_text(phone, reply)
                 return {"result": "frequency_unknown", "text": choice}
@@ -587,57 +577,3 @@ class Engine:
             return {"result": "help"}
 
         return UNKNOWN
-
-    # ------------------------------------------------------------------ AI fallback
-    def _ai_fallback(self, text: str, phone: str) -> dict:
-        with self.lock:
-            if not self.nlu.enabled or not self.nlu.allow(phone):
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
-                return {"result": "unknown_command", "text": text.lower()}
-            live = self.store.live_incidents_for_phone(phone)
-            open_alerts = [{"id": r["id"], "rule": r["rule"], "zone": self.s.zones[r["zone"]].name} for r in live]
-
-        res = self.nlu.interpret(text, open_alerts)  # network call, outside the lock
-
-        with self.lock:
-            meta = {"ai_intent": res.intent, "ai_confidence": res.confidence}
-            if res.error or res.intent == "unknown":
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
-                return {"result": "unknown_command", **meta}
-
-            if res.intent in nlu.ALERT_INTENTS:
-                code = nlu.ALERT_INTENTS[res.intent]
-                num = ACTION_NUMBERS[code]
-                if not open_alerts:
-                    self.wa.send_text(phone, "There is no open alert to act on.")
-                    return {"result": "ignored", "reason": "no live incident for phone", **meta}
-                inc_id = res.incident_id
-                if inc_id is None and not res.invalid_incident and len(open_alerts) == 1:
-                    inc_id = open_alerts[0]["id"]
-                if inc_id is None:
-                    # never guess: a named alert that is not theirs, or more than one open alert
-                    listing = ", ".join(f"#{a['id']} {a['rule']} {a['zone']}" for a in open_alerts[:5])
-                    self.wa.send_text(phone, f"Which alert? Reply {num} followed by the alert number. "
-                                             f"Open alerts: {listing}.")
-                    return {"result": "ai_asked_which", "action": code, **meta}
-                alert = next(a for a in open_alerts if a["id"] == inc_id)
-                self.wa.send_text(phone, f"I understood: {ACTION_NAMES[code]} for alert #{inc_id} "
-                                         f"({self.s.rules[alert['rule']]['name']}, {alert['zone']}). "
-                                         f"Reply {num} {inc_id} to confirm.")
-                return {"result": "ai_confirm_requested", "action": code, "incident": inc_id, **meta}
-
-            if res.intent == "translate":
-                inc_id = res.incident_id or (open_alerts[0]["id"] if open_alerts else
-                                             self.store.latest_incident_for_phone(phone))
-                if inc_id is None:
-                    self.wa.send_text(phone, "There is no alert to translate yet.")
-                    return {"result": "ignored", "reason": "nothing to translate", **meta}
-                return {**self.handle_button(f"TR|{inc_id}", phone), **meta}
-
-            command = {"status": "status", "summary": "summary", "help": "help", "show_frequency": "freq",
-                       "set_frequency": f"freq {res.value}"}[res.intent]
-            out = self._command(command, command, phone)
-            if out is UNKNOWN:
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
-                return {"result": "unknown_command", **meta}
-            return {**out, **meta}

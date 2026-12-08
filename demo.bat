@@ -18,7 +18,6 @@ echo   9  Open incident log in the browser
 echo   0  Exit
 echo  ============================================
 echo  Reply on WhatsApp: 1 Working on it, 2 Resolved, 3 False alert, 4 Pause alerts 30 min, 5 Translate
-echo  Also: write in your own words (AI on).
 echo  Demo mode: no reply within 10 s escalates to the shift in charge, 20 s to the plant manager.
 echo  To fire the same alert again: reply 2 (Resolved) first, then wait 30 s (cooldown).
 echo  On WhatsApp: freq daily = hold R1/R2 for a summary, freq instant = back to normal, help = all commands.
