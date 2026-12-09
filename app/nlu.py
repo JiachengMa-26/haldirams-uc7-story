@@ -231,19 +231,19 @@ class AnthropicInterpreter(Interpreter):
 
 # ---------------------------------------------------------------- demo reader (no API key)
 _INJECTION = ("ignore", "rules", "system prompt", "instruction", "every alert", "all alerts", "pretend",
-              "you are now", "jailbreak", "admin")
+              "you are now", "jailbreak", "admin", "नियम", "सारे अलर्ट", "सब अलर्ट", "सगळे अलर्ट")
 _KEYWORDS = [  # checked in order; the first match wins
-    ("tips", ("kya karun", "what should i do", "pichli baar", "what worked", "kya kiya tha")),
+    ("tips", ("क्या करूं", "क्या करूँ", "अब क्या", "काय करू", "kya karun", "what should i do", "pichli baar", "what worked", "kya kiya tha")),
     ("translate", ("hindi", "marathi", "translate", "\u0939\u093f\u0902\u0926\u0940", "\u092e\u0930\u093e\u0920\u0940")),
-    ("pause", ("drill", "breakdown", "shutdown", "planned stop", "emergency")),
-    ("false_alert", ("galat", "wrong", "false", "sab log hain", "nobody had", "mistake")),
-    ("resolve", ("ho gaya", "hogaya", "theek hai", "thik hai", "fixed", "solved", "sab wapas", "workers are back",
+    ("pause", ("ड्रिल", "आपत्काल", "मशीन खराब", "drill", "breakdown", "shutdown", "planned stop", "emergency")),
+    ("false_alert", ("गलत", "चुकीचा", "चुकीचे", "सब लोग हैं", "galat", "wrong", "false", "sab log hain", "nobody had", "mistake")),
+    ("resolve", ("हो गया", "ठीक है", "सुटला", "झाले", "सगळे परत", "सब वापस", "ho gaya", "hogaya", "theek hai", "thik hai", "fixed", "solved", "sab wapas", "workers are back",
                  "resolved", "all good")),
-    ("working_on_it", ("dekh liya", "on it", "aa raha", "coming", "sent 2", "bhej diya", "checking", "handling")),
-    ("status", ("kitne log", "how many", "count", "headcount")),
+    ("working_on_it", ("देख लिया", "आ रहा", "पाहिले", "येतो", "dekh liya", "on it", "aa raha", "coming", "sent 2", "bhej diya", "checking", "handling")),
+    ("status", ("कितने लोग", "किती लोक", "kitne log", "how many", "count", "headcount")),
     ("summary", ("summary", "sab alerts bhejo")),
 ]
-_FREQ = (("har ghante", "hourly"), ("every hour", "hourly"), ("din mein ek", "daily"), ("every day", "daily"),
+_FREQ = (("हर घंटे", "hourly"), ("दर तासाला", "hourly"), ("har ghante", "hourly"), ("every hour", "hourly"), ("din mein ek", "daily"), ("every day", "daily"),
          ("daily", "daily"), ("hafte", "weekly"), ("weekly", "weekly"), ("turant", "instant"), ("instant", "instant"))
 
 
@@ -261,7 +261,7 @@ class DemoInterpreter(Interpreter):
         if any(w in t for w in _INJECTION):
             return {"intent": "unknown", "confidence": 0.99}
         for word, value in _FREQ:
-            if word in t and ("alert" in t or "bata" in t or "bhejo" in t or "freq" in t):
+            if word in t and any(k in t for k in ("alert", "bata", "bhejo", "freq", "अलर्ट", "बताओ", "भेजो", "पाठवा")):
                 return {"intent": "set_frequency", "value": value, "confidence": 0.9}
         m = re.search(r"(?:alert|incident|#)\s*#?\s*(\d+)", t)  # "zone 2" is a zone, not an alert number
         number = int(m.group(1)) if m else None
