@@ -6,3 +6,4 @@ PyYAML>=6.0
 pytest>=8.0
 tzdata>=2024.1
 python-multipart>=0.0.9
+anthropic>=0.40   # only needed when NLU_PROVIDER=anthropic

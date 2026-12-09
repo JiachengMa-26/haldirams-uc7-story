@@ -64,6 +64,35 @@ CREATE TABLE IF NOT EXISTS batched (
     created_at TEXT NOT NULL,
     sent_at TEXT                       -- NULL until it goes out in a summary
 );
+CREATE TABLE IF NOT EXISTS notes (     -- what the supervisor said about an alert, in their own words
+    incident_id INTEGER,
+    phone TEXT,
+    text TEXT NOT NULL,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS verdicts (  -- a leader's review of a supervisor's response (learning loop)
+    incident_id INTEGER PRIMARY KEY,
+    zone TEXT, rule TEXT,
+    response TEXT,                     -- what the supervisor did: resolved or false_alert
+    verdict TEXT NOT NULL,             -- right or wrong
+    reviewer TEXT,
+    at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS proposals ( -- rule change suggestions; nothing changes until approved
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone TEXT, rule TEXT,
+    kind TEXT,                         -- escalate_sooner, wait_longer, check_camera
+    param TEXT, old_value INTEGER, new_value INTEGER,
+    evidence TEXT,
+    source TEXT,                       -- ai or rules
+    status TEXT NOT NULL,              -- pending, approved, rejected, reverted
+    created_at TEXT NOT NULL,
+    decided_by TEXT, decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS overrides ( -- approved rule settings per zone
+    zone TEXT, rule TEXT, param TEXT, value INTEGER, proposal_id INTEGER,
+    PRIMARY KEY (zone, rule, param)
+);
 """
 
 
@@ -231,7 +260,18 @@ class Store:
     def facts(self, inc) -> dict | None:
         return json.loads(inc["facts"]) if inc["facts"] else None
 
-    # ---------- lookups for replies ----------
+    # ---------- notes (knowledge base) ----------
+    def add_note(self, incident_id: int, phone: str, text: str, now: datetime):
+        self._x("INSERT INTO notes (incident_id, phone, text, at) VALUES (?,?,?,?)",
+                (incident_id, phone, text.strip()[:300], iso(now)))
+
+    def past_fixes(self, zone: str, rule: str, limit: int = 5):
+        """Closed alerts of this zone and rule that have a supervisor note, newest first."""
+        return self._all(
+            "SELECT i.id, i.zone, i.rule, i.created_at, i.closed_at, i.status, n.text FROM incidents i "
+            "JOIN notes n ON n.incident_id = i.id WHERE i.zone=? AND i.rule=? AND i.status='resolved' "
+            "ORDER BY i.created_at DESC LIMIT ?", (zone, rule, limit))
+
     def latest_incident_for_phone(self, phone: str) -> int | None:
         rows = self._all("SELECT incident_id FROM messages WHERE phone=? AND incident_id IS NOT NULL "
                          "ORDER BY sent_at DESC LIMIT 1", (phone,))
@@ -241,3 +281,48 @@ class Store:
         return self._all(
             "SELECT DISTINCT i.* FROM incidents i JOIN messages m ON m.incident_id = i.id "
             "WHERE m.phone=? AND i.status IN ('open','acknowledged') ORDER BY i.id DESC", (phone,))
+
+    # ---------- verdicts (learning loop) ----------
+    def unreviewed_responses(self, since: datetime, limit: int = 10):
+        return self._all(
+            "SELECT i.* FROM incidents i LEFT JOIN verdicts v ON v.incident_id = i.id "
+            "WHERE v.incident_id IS NULL AND i.status IN ('resolved','false_alert') AND i.created_at >= ? "
+            "ORDER BY i.id LIMIT ?", (iso(since), limit))
+
+    def add_verdict(self, inc, verdict: str, reviewer: str, now: datetime):
+        self._x("INSERT OR REPLACE INTO verdicts (incident_id, zone, rule, response, verdict, reviewer, at) "
+                "VALUES (?,?,?,?,?,?,?)", (inc["id"], inc["zone"], inc["rule"], inc["status"], verdict,
+                                           reviewer, iso(now)))
+
+    def verdicts_since(self, since: datetime):
+        return self._all("SELECT * FROM verdicts WHERE at >= ?", (iso(since),))
+
+    # ---------- proposals and overrides ----------
+    def add_proposal(self, zone, rule, kind, param, old, new, evidence, source, now) -> int:
+        cur = self._x("INSERT INTO proposals (zone, rule, kind, param, old_value, new_value, evidence, source, "
+                      "status, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (zone, rule, kind, param, old, new, evidence, source, "pending", iso(now)))
+        return cur.lastrowid
+
+    def proposal(self, pid: int):
+        rows = self._all("SELECT * FROM proposals WHERE id=?", (pid,))
+        return rows[0] if rows else None
+
+    def open_proposal(self, zone: str, rule: str, kind: str):
+        rows = self._all("SELECT * FROM proposals WHERE zone=? AND rule=? AND kind=? AND status IN "
+                         "('pending','approved') ORDER BY id DESC LIMIT 1", (zone, rule, kind))
+        return rows[0] if rows else None
+
+    def decide_proposal(self, pid: int, status: str, who: str, now: datetime):
+        self._x("UPDATE proposals SET status=?, decided_by=?, decided_at=? WHERE id=?", (status, who, iso(now), pid))
+
+    def set_override(self, zone, rule, param, value, pid):
+        self._x("INSERT OR REPLACE INTO overrides (zone, rule, param, value, proposal_id) VALUES (?,?,?,?,?)",
+                (zone, rule, param, value, pid))
+
+    def clear_override(self, zone, rule, param):
+        self._x("DELETE FROM overrides WHERE zone=? AND rule=? AND param=?", (zone, rule, param))
+
+    def override(self, zone: str, rule: str, param: str) -> int | None:
+        rows = self._all("SELECT value FROM overrides WHERE zone=? AND rule=? AND param=?", (zone, rule, param))
+        return rows[0]["value"] if rows else None
