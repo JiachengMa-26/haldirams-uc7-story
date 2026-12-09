@@ -627,9 +627,10 @@ class Engine:
 
     # ------------------------------------------------------------------ AI fallback
     def _ai_fallback(self, text: str, phone: str) -> dict:
+        lang = i18n.reply_language(text)  # answer in the language the supervisor wrote in
         with self.lock:
             if not self.nlu.enabled or not self.nlu.allow(phone):
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
+                self.wa.send_text(phone, i18n.reply(lang, "unknown"))
                 return {"result": "unknown_command", "text": text.lower()}
             live = self.store.live_incidents_for_phone(phone)
             open_alerts = [{"id": r["id"], "rule": r["rule"], "zone": self.s.zones[r["zone"]].name} for r in live]
@@ -640,14 +641,14 @@ class Engine:
             now = self.clock()
             meta = {"ai_intent": res.intent, "ai_confidence": res.confidence}
             if res.error or res.intent == "unknown":
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
+                self.wa.send_text(phone, i18n.reply(lang, "unknown"))
                 return {"result": "unknown_command", **meta}
 
             if res.intent in nlu.ALERT_INTENTS:
                 code = nlu.ALERT_INTENTS[res.intent]
                 num = ACTION_NUMBERS[code]
                 if not open_alerts:
-                    self.wa.send_text(phone, "There is no open alert to act on.")
+                    self.wa.send_text(phone, i18n.reply(lang, "no_alert"))
                     return {"result": "ignored", "reason": "no live incident for phone", **meta}
                 inc_id = res.incident_id
                 if inc_id is None and not res.invalid_incident and len(open_alerts) == 1:
@@ -655,21 +656,21 @@ class Engine:
                 if inc_id is None:
                     # never guess: a named alert that is not theirs, or more than one open alert
                     listing = ", ".join(f"#{a['id']} {a['rule']} {a['zone']}" for a in open_alerts[:5])
-                    self.wa.send_text(phone, f"Which alert? Reply {num} followed by the alert number. "
-                                             f"Open alerts: {listing}.")
+                    self.wa.send_text(phone, i18n.reply(lang, "which", num=num, listing=listing))
                     return {"result": "ai_asked_which", "action": code, **meta}
                 alert = next(a for a in open_alerts if a["id"] == inc_id)
                 self.store.add_note(inc_id, phone, text, now)  # their own words feed the knowledge base
-                self.wa.send_text(phone, f"I understood: {ACTION_NAMES[code]} for alert #{inc_id} "
-                                         f"({self.s.rules[alert['rule']]['name']}, {alert['zone']}). "
-                                         f"Reply {num} {inc_id} to confirm.")
+                english_rule = self.s.rules[alert["rule"]]["name"]
+                self.wa.send_text(phone, i18n.reply(
+                    lang, "confirm", action=i18n.action_name(lang, code, ACTION_NAMES[code]), id=inc_id,
+                    rule=i18n.rule_name(lang, alert["rule"], english_rule), zone=alert["zone"], num=num))
                 return {"result": "ai_confirm_requested", "action": code, "incident": inc_id, **meta}
 
             if res.intent == "translate":
                 inc_id = res.incident_id or (open_alerts[0]["id"] if open_alerts else
                                              self.store.latest_incident_for_phone(phone))
                 if inc_id is None:
-                    self.wa.send_text(phone, "There is no alert to translate yet.")
+                    self.wa.send_text(phone, i18n.reply(lang, "no_translate"))
                     return {"result": "ignored", "reason": "nothing to translate", **meta}
                 return {**self.handle_button(f"TR|{inc_id}", phone), **meta}
             if res.intent == "tips":
@@ -679,7 +680,7 @@ class Engine:
                        "set_frequency": f"freq {res.value}"}[res.intent]
             out = self._command(command, command, phone)
             if out is UNKNOWN:
-                self.wa.send_text(phone, "Sorry, I did not get that. Reply help to see what I can do.")
+                self.wa.send_text(phone, i18n.reply(lang, "unknown"))
                 return {"result": "unknown_command", **meta}
             return {**out, **meta}
 

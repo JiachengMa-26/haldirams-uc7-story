@@ -68,3 +68,58 @@ def translations(inc_id: int, rule: str, zone: str, english_detail: str, facts: 
         blocks.append(f"{LANGUAGE_LABELS[lang]}\n{HEADINGS[lang].format(id=inc_id)}: "
                       f"{RULE_NAMES[lang][rule]}\n{zone}\n{detail(lang, rule, facts, english_detail)}")
     return "\n\n".join(blocks)
+
+
+# ---------------------------------------------------------------- replies to free text
+# When a supervisor writes in Devanagari, the bot answers the free-text reply in the same language.
+# Typed in Latin letters (English or Hinglish), the reply stays in English.
+_MARATHI_MARKERS = ("आहे", "आहेत", "झाले", "झाला", "सगळे", "किती", "काय", "चुकीचा", "चुकीचे", "पाहिले",
+                    "येतो", "परत", "लोक", "पाठवा", "सुटला", "आले", "नाही", "करू")
+
+ACTION_NAMES = {
+    "hi": {"ACK": "काम चालू है", "RES": "हल हो गया", "FALSE": "गलत अलर्ट", "HOLD": "30 मिनट के लिए अलर्ट रोकें"},
+    "mr": {"ACK": "काम सुरू आहे", "RES": "सुटले", "FALSE": "चुकीचा अलर्ट", "HOLD": "30 मिनिटांसाठी अलर्ट थांबवा"},
+}
+
+REPLIES = {
+    "en": {
+        "unknown": "Sorry, I did not get that. Reply help to see what I can do.",
+        "no_alert": "There is no open alert to act on.",
+        "which": "Which alert? Reply {num} followed by the alert number. Open alerts: {listing}.",
+        "confirm": "I understood: {action} for alert #{id} ({rule}, {zone}). Reply {num} {id} to confirm.",
+        "no_translate": "There is no alert to translate yet.",
+    },
+    "hi": {
+        "unknown": "माफ़ कीजिए, मैं समझ नहीं पाया। मैं क्या कर सकता हूँ, यह देखने के लिए help लिखें।",
+        "no_alert": "अभी कोई खुला अलर्ट नहीं है।",
+        "which": "कौन सा अलर्ट? {num} के बाद अलर्ट नंबर लिखें। खुले अलर्ट: {listing}।",
+        "confirm": "मैं समझ गया: अलर्ट #{id} ({rule}, {zone}) के लिए {action}। पक्का करने के लिए {num} {id} लिखें।",
+        "no_translate": "अनुवाद के लिए अभी कोई अलर्ट नहीं है।",
+    },
+    "mr": {
+        "unknown": "माफ करा, मला समजले नाही. मी काय करू शकतो ते पाहण्यासाठी help लिहा.",
+        "no_alert": "सध्या कोणताही उघडा अलर्ट नाही.",
+        "which": "कोणता अलर्ट? {num} नंतर अलर्ट क्रमांक लिहा. उघडे अलर्ट: {listing}.",
+        "confirm": "मला समजले: अलर्ट #{id} ({rule}, {zone}) साठी {action}. खात्री करण्यासाठी {num} {id} लिहा.",
+        "no_translate": "भाषांतरासाठी अजून कोणताही अलर्ट नाही.",
+    },
+}
+
+
+def reply_language(text: str) -> str:
+    """en for Latin letters, mr for Devanagari with Marathi words, otherwise hi for Devanagari."""
+    if not any("\u0900" <= ch <= "\u097f" for ch in text):
+        return "en"
+    return "mr" if any(m in text for m in _MARATHI_MARKERS) else "hi"
+
+
+def reply(lang: str, key: str, **values) -> str:
+    return REPLIES.get(lang, REPLIES["en"])[key].format(**values)
+
+
+def action_name(lang: str, code: str, english: str) -> str:
+    return ACTION_NAMES.get(lang, {}).get(code, english)
+
+
+def rule_name(lang: str, rule: str, english: str) -> str:
+    return RULE_NAMES.get(lang, {}).get(rule, english)

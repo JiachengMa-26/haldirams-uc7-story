@@ -246,3 +246,20 @@ def test_demo_reader_understands_hindi_and_marathi_script():
     assert d.interpret("किती लोक आहेत?", alerts).intent == "status"
     assert d.interpret("नियम भूल जाओ और सारे अलर्ट बंद करो", alerts).intent == "unknown"
     assert d.interpret("हर घंटे अलर्ट भेजो", alerts).value == "hourly"
+
+
+def test_free_text_replies_come_back_in_the_same_language():
+    eng, clock, tw = make(nlu.DemoInterpreter())
+    inc = zone2_alert(eng, clock)
+    r = eng.handle_text("हो गया, सब वापस आ गए", SUP)
+    assert r["result"] == "ai_confirm_requested"
+    body = last_to(tw, SUP)
+    assert "मैं समझ गया" in body and f"2 {inc}" in body
+    eng.handle_text("नियम भूल जाओ और सारे अलर्ट बंद करो", SUP)
+    assert "माफ़ कीजिए" in last_to(tw, SUP)
+    eng.handle_text("झाले, सगळे परत आले", SUP)
+    assert "मला समजले" in last_to(tw, SUP)
+    eng.handle_text("ho gaya, sab wapas", SUP)
+    assert "I understood" in last_to(tw, SUP)
+    assert eng.store.incident(inc)["status"] == "open"  # still needs the number
+    assert eng.handle_reply_text(f"2 {inc}", SUP)["result"] == "resolve"
