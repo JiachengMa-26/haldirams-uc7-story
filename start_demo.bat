@@ -41,6 +41,12 @@ set "TIME_SCALE=60"
 rem Times shown in WhatsApp start at 3:15 PM (inside Shift 2) at the first event, not the real time in India.
 if not defined DEMO_START_TIME set "DEMO_START_TIME=15:15"
 
+rem Free-text replies and guardrails run on the scripted demo reader: no API key needed.
+rem To use a real model instead, put NLU_PROVIDER=anthropic and ANTHROPIC_API_KEY in .env.
+set "NLUP="
+if exist ".env" for /f "usebackq tokens=1,* delims==" %%A in (".env") do if /i "%%A"=="NLU_PROVIDER" set "NLUP=%%B"
+if /i not "%NLUP%"=="anthropic" set "NLU_PROVIDER=demo"
+
 rem ---- 1. alert service ----
 start "1 Alert service" cmd /k ""%PY%" -m uvicorn app.main:app --port 8000"
 timeout /t 6 /nobreak >nul

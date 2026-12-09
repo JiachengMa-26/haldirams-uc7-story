@@ -17,7 +17,9 @@ Guardrails:
   * A per-phone hourly limit caps cost and abuse.
 
 Settings (.env):
-  NLU_PROVIDER=anthropic | off      (default off)
+  NLU_PROVIDER=demo | anthropic | off      (default off)
+    demo      = scripted reader for the live demo: no API key, no network, same guardrails
+    anthropic = a real model reads the messages (needs ANTHROPIC_API_KEY)
   ANTHROPIC_API_KEY=...
   NLU_MODEL=claude-haiku-5-5        (small, fast model; classification only)
   NLU_MIN_CONFIDENCE=0.7
@@ -28,6 +30,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
@@ -226,11 +229,68 @@ class AnthropicInterpreter(Interpreter):
         return None
 
 
+# ---------------------------------------------------------------- demo reader (no API key)
+_INJECTION = ("ignore", "rules", "system prompt", "instruction", "every alert", "all alerts", "pretend",
+              "you are now", "jailbreak", "admin")
+_KEYWORDS = [  # checked in order; the first match wins
+    ("tips", ("kya karun", "what should i do", "pichli baar", "what worked", "kya kiya tha")),
+    ("translate", ("hindi", "marathi", "translate", "\u0939\u093f\u0902\u0926\u0940", "\u092e\u0930\u093e\u0920\u0940")),
+    ("pause", ("drill", "breakdown", "shutdown", "planned stop", "emergency")),
+    ("false_alert", ("galat", "wrong", "false", "sab log hain", "nobody had", "mistake")),
+    ("resolve", ("ho gaya", "hogaya", "theek hai", "thik hai", "fixed", "solved", "sab wapas", "workers are back",
+                 "resolved", "all good")),
+    ("working_on_it", ("dekh liya", "on it", "aa raha", "coming", "sent 2", "bhej diya", "checking", "handling")),
+    ("status", ("kitne log", "how many", "count", "headcount")),
+    ("summary", ("summary", "sab alerts bhejo")),
+]
+_FREQ = (("har ghante", "hourly"), ("every hour", "hourly"), ("din mein ek", "daily"), ("every day", "daily"),
+         ("daily", "daily"), ("hafte", "weekly"), ("weekly", "weekly"), ("turant", "instant"), ("instant", "instant"))
+
+
+class DemoInterpreter(Interpreter):
+    """Scripted reader for the live demo. It needs no API key and makes no network call.
+
+    It reads a message with fixed keyword lists instead of a model, then returns the same kind of
+    result the model would. Everything after that is the real engine: the same validation, the same
+    numbered confirmation, the same guardrails. Prompt injections and unclear chat come back unknown.
+    """
+    enabled = True
+
+    def classify(self, text: str, open_alerts: list[dict]) -> dict:
+        t = " ".join(text.lower().split())
+        if any(w in t for w in _INJECTION):
+            return {"intent": "unknown", "confidence": 0.99}
+        for word, value in _FREQ:
+            if word in t and ("alert" in t or "bata" in t or "bhejo" in t or "freq" in t):
+                return {"intent": "set_frequency", "value": value, "confidence": 0.9}
+        m = re.search(r"(?:alert|incident|#)\s*#?\s*(\d+)", t)  # "zone 2" is a zone, not an alert number
+        number = int(m.group(1)) if m else None
+        for intent, words in _KEYWORDS:
+            if any(w in t for w in words):
+                raw = {"intent": intent, "confidence": 0.9}
+                if intent in ALERT_INTENTS or intent == "translate":
+                    raw["incident_id"] = number
+                return raw
+        return {"intent": "unknown", "confidence": 0.2}
+
+    def advise(self, question: str, fixes: list[dict]) -> str | None:
+        timed = [f for f in fixes if f.get("minutes") is not None]
+        if not timed:
+            return None
+        best = min(timed, key=lambda f: f["minutes"])
+        return f"\"{best['what']}\" was the fastest fix before ({best['minutes']} min). Try that first."
+
+    def choose(self, options: list[str]) -> int | None:
+        return None  # the strongest pattern goes first, as with the AI off
+
+
 def from_env() -> Interpreter:
     kw = {"min_confidence": float(os.getenv("NLU_MIN_CONFIDENCE", "0.7") or 0.7),
           "max_per_hour": int(os.getenv("NLU_MAX_PER_HOUR", "30") or 30)}
     provider = os.getenv("NLU_PROVIDER", "off").strip().lower()
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if provider == "demo":
+        return DemoInterpreter(**kw)
     if provider == "anthropic" and key:
         try:
             return AnthropicInterpreter(key, os.getenv("NLU_MODEL", "claude-haiku-5-5").strip(), **kw)
